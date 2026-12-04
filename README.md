@@ -37,14 +37,8 @@ Rather than simply reporting problems, BugBounty aims to help beginners understa
 Users can resolve or dismiss individual findings.
 
 
-### Finding Management — Resolve
-
-![Finding Management for Resolve 1](public/screenshots/'clicking both fixes as resolved.png')
-
-![Finding Management for Resolve 2](public/screenshots/'clicking both fixes as resolved1.png')
-
-![Finding Management for reopen](public/screenshots/'reopening _after_clicking_resolved_on_first_fix.png')
-![Finding Management for dismiss](public/screenshots/clicking_dismiss_on_reopened_one.png)
+### Finding Management
+![Finding Management](public/screenshots/clicking_dismiss_on_reopened_one.png)
 
 ### 6. Error Handling
 
