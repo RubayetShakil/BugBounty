@@ -1,4 +1,4 @@
-# BugBounty — Beginner-Friendly Code Review Assistant
+# BugBounty — Beginner-Friendly Code Review Assistant 
 
 **Find potential problems in your code. Understand why they matter. Learn how to fix them.**
 
