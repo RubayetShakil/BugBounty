@@ -2,36 +2,56 @@ import { parse } from "@babel/parser";
 import traverseModule, { type Binding, type NodePath, type Scope } from "@babel/traverse";
 import type * as t from "@babel/types";
 import type { Rule, RuleMatch } from "../types";
-import { ParseError } from "../utils";
-
+import { AnalysisLimitError, ParseError } from "../utils";
 // @babel/traverse is CommonJS; bundlers differ in how they expose its default export.
 const traverse = ((traverseModule as unknown as { default?: typeof traverseModule }).default ??
   traverseModule) as typeof traverseModule;
 
 /** Facts gathered in one pass over the syntax tree and shared by all rules. */
 type Call = t.CallExpression | t.OptionalCallExpression;
-
+interface EvalCall {
+  path: NodePath<Call>;
+  direct: boolean;
+}
 export interface JsContext {
   bindings: Binding[];
-  evalCalls: NodePath<Call>[];
+  evalCalls: EvalCall[];
   assignments: NodePath<t.AssignmentExpression>[];
   members: NodePath<t.MemberExpression>[];
 }
 
-export function parseJavaScript(code: string): JsContext {
+type ParserPlugins = NonNullable<Parameters<typeof parse>[1]>["plugins"];
+
+/** Parses `code` and gathers the facts the rules share. Shared by JavaScript and TypeScript. */
+export function buildContext(code: string, plugins: ParserPlugins, label: string): JsContext {
   let ast: t.File;
   try {
     ast = parse(code, {
       sourceType: "unambiguous",
       allowReturnOutsideFunction: true,
-      plugins: ["jsx"],
+      plugins,
     });
-  } catch (error) {
-    if (error instanceof RangeError) throw error;
-    const line = (error as { loc?: { line?: number } }).loc?.line;
-    throw new ParseError(`JavaScript syntax error${line ? ` near line ${line}` : ""}.`);
+    } catch (error) {
+    if (error instanceof RangeError) {
+      throw new AnalysisLimitError(
+        "The code is nested too deeply to analyze.",
+      );
+    }
+    throw syntaxError(error, label);
   }
+  return collect(ast);
+}
 
+export function syntaxError(error: unknown, label: string): ParseError {
+  const line = (error as { loc?: { line?: number } }).loc?.line;
+  return new ParseError(`${label} syntax error${line ? ` near line ${line}` : ""}.`);
+}
+
+export function parseJavaScript(code: string): JsContext {
+  return buildContext(code, ["jsx"], "JavaScript");
+}
+
+export function collect(ast: t.File): JsContext {
   const context: JsContext = { bindings: [], evalCalls: [], assignments: [], members: [] };
   const scopes = new Set<Scope>();
   traverse(ast, {
@@ -43,7 +63,12 @@ export function parseJavaScript(code: string): JsContext {
     },
     "CallExpression|OptionalCallExpression"(path) {
       const call = path as NodePath<Call>;
-      if (isGlobalEval(call)) context.evalCalls.push(call);
+      if (isGlobalEval(call)) {
+         context.evalCalls.push({
+             path: call,
+             direct: isDirectEval(call),
+         });
+       }
     },
     AssignmentExpression(path) {
       context.assignments.push(path);
@@ -55,16 +80,63 @@ export function parseJavaScript(code: string): JsContext {
   return context;
 }
 
+/** Strips TypeScript-only wrappers (`x as T`, `x!`, `<T>x`, `x satisfies T`) and parentheses. */
+export function unwrapTs(node: t.Node): t.Node {
+  let current = node;
+  for (;;) {
+    switch (current.type) {
+      case "TSAsExpression":
+      case "TSSatisfiesExpression":
+      case "TSNonNullExpression":
+      case "TSTypeAssertion":
+      case "TSInstantiationExpression":
+      case "ParenthesizedExpression":
+        current = current.expression;
+        break;
+      default:
+        return current;
+    }
+  }
+}
+
 function isGlobalEval(path: NodePath<Call>): boolean {
-  let callee: t.Node = path.node.callee;
-  if (callee.type === "SequenceExpression") callee = callee.expressions[callee.expressions.length - 1];
-  if (callee.type === "Identifier") return callee.name === "eval" && !path.scope.getBinding("eval");
+  const callee = unwrapTs(path.node.callee);
+
+  if (callee.type === "Identifier") {
+    return callee.name === "eval" && !path.scope.getBinding("eval");
+  }
+
+  if (callee.type === "SequenceExpression") {
+    const last = unwrapTs(callee.expressions[callee.expressions.length - 1]);
+
+    return last.type === "Identifier" &&
+      last.name === "eval" &&
+      !path.scope.getBinding("eval");
+  }
+
   return (
-    (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") &&
-    callee.object.type === "Identifier" &&
-    ["window", "globalThis"].includes(callee.object.name) &&
-    !path.scope.getBinding(callee.object.name) &&
+    (callee.type === "MemberExpression" ||
+      callee.type === "OptionalMemberExpression") &&
+    unwrapTs(callee.object).type === "Identifier" &&
+    ["window", "globalThis"].includes(
+      (unwrapTs(callee.object) as t.Identifier).name,
+    ) &&
+    !path.scope.getBinding(
+      (unwrapTs(callee.object) as t.Identifier).name,
+    ) &&
     propertyName(callee) === "eval"
+  );
+}
+
+function isDirectEval(path: NodePath<Call>): boolean {
+  if (!path.isCallExpression()) return false;
+
+  const callee = unwrapTs(path.node.callee);
+
+  return (
+    callee.type === "Identifier" &&
+    callee.name === "eval" &&
+    !path.scope.getBinding("eval")
   );
 }
 
@@ -83,6 +155,7 @@ function isStatic(
   trusted: (node: t.Node) => boolean = () => false,
   depth = 0,
 ): boolean {
+  node = unwrapTs(node);
   if (trusted(node)) return true;
   if (depth > 10) return false;
   const next = (child: t.Node) => isStatic(child, scope, trusted, depth + 1);
@@ -107,7 +180,8 @@ function isStatic(
       const init = binding.path.node.init;
       return !!init && isStatic(init, binding.scope, trusted, depth + 1);
     }
-    default:
+
+default:
       return false;
   }
 }
@@ -134,14 +208,26 @@ function updateResultIsUsed(binding: Binding): boolean {
   );
 }
 
-const unusedVariable: Rule<JsContext> = {
-  id: "js/unused-variable",
-  check({ bindings, evalCalls }) {
-    // A direct eval() can read any local by name, so stay silent for its function scope.
-    const evalScopes = new Set(
-      evalCalls.map((call) => call.scope.getFunctionParent() ?? call.scope.getProgramParent()),
-    );
+function isAmbientModule(node: t.Node): boolean {
+  if (node.type !== "TSModuleDeclaration") return false;
+  const module = node as t.TSModuleDeclaration & { kind?: string };
+  return !!module.declare || module.kind === "global" || !!(module as { global?: boolean }).global;
+}
 
+export const unusedVariable: Rule<JsContext> = {
+  id: "js/unused-variable",
+check({ bindings, evalCalls }) {
+  // Direct eval can read bindings in its current scope and enclosing scopes.
+  // Indirect eval cannot access the caller's local lexical variables.
+  const evalScopes = new Set<Scope>();
+
+  for (const { path, direct } of evalCalls) {
+    if (!direct) continue;
+
+    for (let scope: Scope | undefined = path.scope; scope; scope = scope.parent) {
+      evalScopes.add(scope);
+    }
+  }
     return bindings.flatMap((binding): RuleMatch[] => {
       const { path, identifier } = binding;
       if (!["var", "let", "const"].includes(binding.kind) || !path.isVariableDeclarator()) return [];
@@ -152,6 +238,8 @@ const unusedVariable: Rule<JsContext> = {
       if (owner?.isExportNamedDeclaration()) return [];
       if (owner?.isForOfStatement() || owner?.isForInStatement()) return [];
       if ((declaration.node as t.VariableDeclaration).declare) return [];
+      // Anything inside `declare namespace X { }` or `declare global { }` is ambient, not real code.
+      if (path.findParent((p) => isAmbientModule(p.node))) return [];
       if (identifier.name.startsWith("_")) return [];
       // `const { password, ...rest } = user` uses `password` to leave it out of `rest`.
       const pattern = path.node.id;
@@ -168,7 +256,8 @@ const unusedVariable: Rule<JsContext> = {
         });
         if (position >= 0 && laterIsRead) return [];
       }
-      if (evalScopes.has(binding.scope.getFunctionParent() ?? binding.scope.getProgramParent())) return [];
+
+      if (evalScopes.has(binding.scope)) return [];
 
       return [
         {
@@ -337,10 +426,11 @@ const nullAccess: Rule<JsContext> = {
 
 // ---------------------------------------------------------------- eval
 
-const evalUsage: Rule<JsContext> = {
+export const evalUsage: Rule<JsContext> = {
   id: "js/eval",
   check({ evalCalls }) {
-    return evalCalls.map(({ node, scope }) => {
+  return evalCalls.map(({ path }) => {
+    const { node, scope } = path;
       const argument = node.arguments[0];
       const fixed = !argument || isStatic(argument, scope);
       return {
@@ -370,11 +460,12 @@ function isSanitized(node: t.Node): boolean {
   );
 }
 
-const innerHtml: Rule<JsContext> = {
+export const innerHtml: Rule<JsContext> = {
   id: "js/inner-html",
   check({ assignments }) {
     return assignments.flatMap(({ node, scope }): RuleMatch[] => {
-      const { left, right } = node;
+      const { right } = node;
+      const left = unwrapTs(node.left);
       if (left.type !== "MemberExpression" || propertyName(left) !== "innerHTML") return [];
       if (isStatic(right, scope, isSanitized)) return [];
       return [

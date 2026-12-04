@@ -40,6 +40,24 @@ function render(input) {
   document.getElementById("output").innerHTML = input;
 }
 `,
+  typescript: `interface User {
+  name: string;
+}
+
+function findUser(users: User[], name: string): User | undefined {
+  const total: number = users.length;
+  return users.find((user) => user.name === name);
+}
+
+function render(input: string): void {
+  const output = document.getElementById("output");
+  if (output) output.innerHTML = input;
+}
+
+function run(expression: string): unknown {
+  return eval(expression);
+}
+`,
 };
 
 type Seed = Omit<Finding, "id" | "language" | "status">;
@@ -125,6 +143,38 @@ const SEEDS: Record<Language, Seed[]> = {
       severity: "low",
       line: 4,
       evidence: "const total = users.length;",
+      description:
+        "The value is assigned but never read. This adds noise and can hint at unfinished logic.",
+      recommendation: "Remove the line, or use the value if you meant to.",
+    },
+  ],
+  typescript: [
+    {
+      ruleId: "demo/eval-usage",
+      title: "eval() runs text as code",
+      severity: "high",
+      line: 16,
+      evidence: "return eval(expression);",
+      description:
+        "If any part of this text comes from a user, they may be able to run their own code (code injection).",
+      recommendation: "Use JSON.parse for data, or map the allowed operations to functions explicitly.",
+    },
+    {
+      ruleId: "demo/inner-html",
+      title: "Possible unsafe innerHTML assignment",
+      severity: "medium",
+      line: 12,
+      evidence: "if (output) output.innerHTML = input;",
+      description:
+        "If the input is user-controlled and not sanitized, it could inject markup that runs scripts (XSS).",
+      recommendation: "Use textContent for plain text, or sanitize the HTML before inserting it.",
+    },
+    {
+      ruleId: "demo/unused-variable",
+      title: "Unused variable 'total'",
+      severity: "low",
+      line: 6,
+      evidence: "const total: number = users.length;",
       description:
         "The value is assigned but never read. This adds noise and can hint at unfinished logic.",
       recommendation: "Remove the line, or use the value if you meant to.",

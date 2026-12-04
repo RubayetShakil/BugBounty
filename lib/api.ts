@@ -14,7 +14,7 @@ function isFinding(value: unknown): value is Finding {
   return (
     strings.every((key) => typeof f[key] === "string") &&
     typeof f.line === "number" &&
-    (f.language === "python" || f.language === "javascript") &&
+    (f.language === "python" || f.language === "javascript" || f.language === "typescript") &&
     SEVERITIES.includes(f.severity as string) &&
     STATUSES.includes(f.status as string)
   );

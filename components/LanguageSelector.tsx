@@ -3,6 +3,7 @@ import type { Language } from "@/lib/types";
 const OPTIONS: { value: Language; label: string }[] = [
   { value: "python", label: "Python" },
   { value: "javascript", label: "JavaScript" },
+  { value: "typescript", label: "TypeScript" },
 ];
 
 interface Props {

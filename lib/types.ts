@@ -1,6 +1,6 @@
 export type Severity = "critical" | "high" | "medium" | "low";
 export type FindingStatus = "open" | "resolved" | "dismissed";
-export type Language = "python" | "javascript";
+export type Language = "python" | "javascript" | "typescript";
 
 export interface Finding {
   id: string;

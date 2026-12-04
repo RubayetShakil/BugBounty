@@ -48,8 +48,8 @@ export async function POST(request: Request) {
 
     const { code, language } = body as Record<string, unknown>;
     if (typeof code !== "string") return fail(400, "'code' must be a string.");
-    if (language !== "python" && language !== "javascript") {
-      return fail(400, "'language' must be 'python' or 'javascript'.");
+    if (language !== "python" && language !== "javascript" && language !== "typescript") {
+      return fail(400, "'language' must be 'python', 'javascript' or 'typescript'.");
     }
     if (code.trim() === "") return fail(400, "The code is empty.");
     if (code.length > MAX_CODE_LENGTH) {

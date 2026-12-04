@@ -9,7 +9,13 @@ export class ParseError extends Error {
     this.name = "ParseError";
   }
 }
-
+/** Analysis stopped because a deliberate resource limit was reached. */
+export class AnalysisLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AnalysisLimitError";
+  }
+}
 export function normalizeSource(code: string): string {
   return code.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 }

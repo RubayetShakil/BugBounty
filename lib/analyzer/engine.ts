@@ -2,15 +2,24 @@
 import type { Finding, Language } from "../types";
 import { javascriptRules, parseJavaScript } from "./rules/javascript";
 import { parsePython, pythonRules } from "./rules/python";
+import { parseTypeScript, typescriptRules } from "./rules/typescript";
 import type { Rule, RuleMatch } from "./types";
-import { dedupe, evidenceFor, lineAt, lineStarts, normalizeSource, ParseError } from "./utils";
-
+import {
+  AnalysisLimitError,
+  dedupe,
+  evidenceFor,
+  lineAt,
+  lineStarts,
+  normalizeSource,
+  ParseError,
+} from "./utils";
 const run = <C>(rules: Rule<C>[], context: C): RuleMatch[] =>
   rules.flatMap((rule) => rule.check(context));
 
 const ANALYZERS: Record<Language, (code: string) => RuleMatch[]> = {
   python: (code) => run(pythonRules, parsePython(code)),
   javascript: (code) => run(javascriptRules, parseJavaScript(code)),
+  typescript: (code) => run(typescriptRules, parseTypeScript(code)),
 };
 
 export function analyze(source: string, language: Language): Finding[] {
@@ -19,7 +28,9 @@ export function analyze(source: string, language: Language): Finding[] {
   try {
     matches = ANALYZERS[language](code);
   } catch (error) {
-    if (error instanceof RangeError) throw new ParseError("The code is nested too deeply to analyze.");
+    if (error instanceof AnalysisLimitError) {
+      throw new ParseError(error.message);
+    }
     throw error;
   }
 

@@ -1,3 +1,4 @@
+import { javascriptRules } from "@/lib/analyzer/rules/javascript";
 import { describe, expect, it } from "vitest";
 import { analyze } from "@/lib/analyzer/engine";
 import { dedupe, ParseError } from "@/lib/analyzer/utils";
@@ -53,12 +54,34 @@ suite("python", "py/subprocess-shell", [
 ]);
 
 suite("javascript", "js/unused-variable", [
+  ["flags an unused inner variable when the outer variable is used",
+    "const value = 1;\nfunction f() {\n  const value = 2;\n  return 0;\n}\nconsole.log(value);", [3]],
+
+  ["handles variables in sibling blocks independently",
+    "{ const first = 1; console.log(first); }\n{ const second = 2; }", [2]],
+
+  ["handles var declarations at function scope",
+    "function f() {\n  if (true) { var hidden = 1; }\n  return 0;\n}", [2]],
+
+  ["flags an unused catch parameter",
+    "try { throw new Error(); } catch (error) { console.log('failed'); }", []],
+
+  ["handles shadowed variables in nested functions",
+  "function outer() {\n  const value = 1;\n  function inner() {\n    const value = 2;\n    return 0;\n  }\n  return value;\n}", [4]],
   ["flags an unread variable", "function f() {\n  const total = 1;\n  return 2;\n}", [2]],
   ["flags write-only variables", "let a = 0;\na = 2;\nlet b = 0;\nb++;", [1, 3]],
   ["ignores referenced, shorthand and closure reads", "const a = 1;\nconst b = 2;\nconst o = { a };\nexport default () => [o, b];", []],
   ["ignores exports, rest siblings, loops and used updates", "export const a = 1;\nconst { p, ...rest } = user;\nsend(rest);\nfor (const k in obj) n();\nlet i = 0;\nlist[i++] = 1;", []],
   ["sees JSX usage", "const Icon = x;\nexport default () => <Icon />;", []],
   ["is silent where eval could read it", "const a = 1;\neval(code);", []],
+  ["direct eval inside a nested function can access outer variables",
+  "function outer() {\n  const secret = 'hello';\n  function inner() {\n    eval(code);\n  }\n  inner();\n}", []],
+
+["indirect eval does not suppress unused variables",
+  "function f() {\n  const secret = 'hello';\n  (0, eval)(code);\n}", [2]],
+
+["indirect window.eval does not suppress unused variables",
+  "function f() {\n  const secret = 'hello';\n  window.eval(code);\n}", [2]],
 ]);
 
 suite("javascript", "js/possible-null-access", [
@@ -96,7 +119,23 @@ describe("severity depends on context", () => {
 
 describe("engine", () => {
   const python = 'import subprocess\nAPI_KEY = "zz-real-looking-9"\n\ndef f(cmd):\n    unused = 1\n    subprocess.run(cmd, shell=True)\n\ndef g(x):\n    return eval(x)\n';
+  it("does not convert unexpected rule RangeErrors into ParseErrors", () => {
+  const throwingRule = {
+    id: "test/unexpected-range-error",
+    check: () => {
+      throw new RangeError("Unexpected rule failure");
+    },
+  };
 
+  javascriptRules.push(throwingRule);
+
+  try {
+    expect(() => analyze("const value = 1;", "javascript"))
+      .toThrow(RangeError);
+  } finally {
+    javascriptRules.pop();
+  }
+});
   it("returns multiple findings with correct lines, evidence and fields", () => {
     const findings = analyze(python, "python");
     expect(findings.map((f) => [f.ruleId, f.line])).toEqual([
@@ -141,6 +180,7 @@ describe("engine", () => {
     ["javascript", "function ( {"],
     ["javascript", "const a = 1;\nconst a = 2;"],
     ["javascript", "(".repeat(20000)],
+    ["typescript", "(".repeat(20000)],
   ] as const)("rejects malformed %s (%#)", (language, code) => {
     expect(() => analyze(code, language)).toThrow(ParseError);
   });

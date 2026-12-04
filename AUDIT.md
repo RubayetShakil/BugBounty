@@ -34,7 +34,7 @@ All code and test cases below are copied from the current source files. Passing 
 - Evidence is that single line, so a multi-line statement is shown only in part.
 - Not tested: how the editor numbers U+2028 characters.
 - Python uses Lezer, not CPython. It accepts some invalid code (bad indentation) and rejects some valid code (a 2,000-term expression, reported as a syntax error).
-- TypeScript is rejected as a JavaScript syntax error.
+- TypeScript is parsed with the `typescript` plugin (see the TypeScript section at the end). Before that was added, it was rejected as a JavaScript syntax error.
 
 ## 1. `py/unused-variable`
 
@@ -1250,3 +1250,55 @@ export function dedupe<T extends RuleMatch & { line: number }>(matches: T[]): T[
   return [...seen.values()];
 }
 ```
+
+## TypeScript support
+
+TypeScript (`"language": "typescript"`) was added after the audit above. The JavaScript and Python rule tests were not changed, and all of them still pass.
+
+### How it works
+
+- `lib/analyzer/rules/typescript.ts` calls the shared `buildContext` from `javascript.ts` with Babel's `typescript` plugin. No dependency was added: `@babel/parser` and `@babel/traverse` already ship the plugin.
+- Plain TypeScript is tried first, because JSX conflicts with `<T>value` casts and `<T,>() => x`. If that fails, a second attempt enables JSX. If both fail, the error with the higher line number is reported, so a real mistake late in a TSX-style file is not blamed on its first JSX tag.
+- The same three rules run through the same scope analysis as JavaScript, registered as `ts/unused-variable`, `ts/eval` and `ts/inner-html`. `js/possible-null-access` is deliberately not enabled for TypeScript, since only three checks were requested.
+- No TypeScript type information is used. Nothing is type-aware.
+
+### Changes to shared JavaScript code
+
+These are visible to JavaScript users only where TypeScript syntax appears, so JavaScript results did not change:
+
+- `unwrapTs` strips `as`, `satisfies`, `!`, `<T>x`, and parentheses before `isStatic`, the `eval` callee check, and the `innerHTML` target check. Without it, `(eval as any)(x)` and `(el.innerHTML as any) = x` were invisible.
+- Declarations inside `declare namespace` or `declare global` are skipped as ambient. A test found these were being reported as unused.
+
+### Rules
+
+| Rule | Detects | Reduces false positives by |
+|---|---|---|
+| `ts/unused-variable` (low) | `var`/`let`/`const` bindings with no read | Using Babel's scope bindings, so shadowed names and nested scopes are separate; skipping imports, parameters, exports, `declare`, ambient blocks, `_` names, rest siblings, for-in/of, and function scopes that call `eval`; counting `typeof x` in a type as a use |
+| `ts/eval` (high; low if fixed text) | Unbound `eval(...)`, `(0, eval)(...)`, `window.eval`, `globalThis.eval`, also through casts | Matching call nodes only (comments and strings are not code); ignoring methods, properties and shadowed `eval` |
+| `ts/inner-html` (medium) | Assignments to `innerHTML` or `['innerHTML']` with a value that is not fixed text | Matching assignment nodes only; ignoring reads, literals, constants made of literals, and `DOMPurify.sanitize(...)` |
+
+The wording says `innerHTML` and `eval` are risky *if* the value is untrusted. The analyzer cannot know where a value comes from, so it never says a finding is exploitable.
+
+### Tests
+
+`tests/typescript.test.ts` covers, for every rule, positive cases, negative cases, comments and strings containing the keyword, and line numbers (including multi-line calls and chains). It also covers a range of TypeScript syntax, CRLF and BOM input, malformed input (all must raise `ParseError` with a fixed message that does not echo the source), that submitted code is not executed, and the pinned limitations below. `tests/api.test.ts` gained tests for accepting `typescript`, rejecting other languages (including `ts`, `tsx` and `TypeScript`), response-shape compatibility for all three languages, 422 on malformed TypeScript, and the existing size limits.
+
+### Known false negatives (pinned by tests)
+
+- `new Function(x)`, string timers, `outerHTML`, `insertAdjacentHTML`, `document.write`.
+- `innerHTML` written through a computed key held in a variable.
+- A variable that is only read inside dead code, or only read by itself, counts as used.
+- Aliased `eval` (`const e = eval; e(x)`) is not followed.
+
+### Known false positives (pinned by tests)
+
+- `innerHTML` set from a value that is actually trusted or already escaped by a custom function (only `DOMPurify.sanitize` is recognized).
+- A top-level `const` that another file reads.
+- A flagged `eval` or `innerHTML` is only a prompt to check where the value comes from.
+
+### Limitations
+
+- Syntax-only: no compiler, no types, no imports resolved, no data flow.
+- Decorators, `.d.ts` files and experimental syntax were not specifically tested.
+- Monaco shows its own TypeScript diagnostics in the editor; these are separate from BugBounty findings.
+- Java is not supported.
